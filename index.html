@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Practice Pad</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <main>
+      <div class="modes">
+        <button id="modeMetronome" type="button">Metronome</button>
+        <button id="modePad" type="button">Practice pad</button>
+        <button id="modeCollections" type="button">Collections</button>
+      </div>
+
+      <!-- Collections tab: every collection as a list of its exercises. -->
+      <div id="library"></div>
+
+      <!-- An opened exercise: the way back to the list, and its name. -->
+      <div class="opened">
+        <button id="back" type="button">‹ Collections</button>
+        <span id="exerciseName"></span>
+      </div>
+
+      <div class="workspace">
+        <!-- The practice: what to play. Only for an opened exercise. -->
+        <section class="practice">
+          <h2>Practice</h2>
+          <canvas id="notation"></canvas>
+          <div class="pace">
+            <span id="pacesLabel">Notes per click</span>
+            <div id="paces" class="segments" role="group" aria-labelledby="pacesLabel"></div>
+          </div>
+          <button id="listen" type="button">Listen</button>
+        </section>
+
+        <!-- The metronome: the click, and the scale that measures the playing. -->
+        <section class="metronome">
+          <h2>Metronome</h2>
+          <div class="tempo">
+            <button id="slower" type="button" aria-label="Slower">−</button>
+            <div class="bpm"><output id="bpmOut">100</output><span>BPM</span></div>
+            <button id="faster" type="button" aria-label="Faster">+</button>
+          </div>
+          <input id="bpm" type="range" min="40" max="240" step="1" value="100" aria-label="Tempo" />
+
+          <div class="options">
+            <label>
+              Beats per bar
+              <select id="beats">
+                <option>2</option>
+                <option>3</option>
+                <option>4</option>
+                <option>5</option>
+                <option>6</option>
+                <option>7</option>
+              </select>
+            </label>
+            <label>
+              Subdivisions
+              <select id="subdivision">
+                <option value="1">None</option>
+                <option value="2">Eighths</option>
+                <option value="3">Triplets</option>
+                <option value="4">Sixteenths</option>
+              </select>
+            </label>
+          </div>
+
+          <label class="check"><input id="clickBetween" type="checkbox" /> Click the subdivisions too</label>
+
+          <canvas id="scale"></canvas>
+          <p id="last" aria-live="polite"></p>
+          <p id="status" aria-live="polite"></p>
+          <p id="note"></p>
+
+          <button id="start" type="button">Start</button>
+        </section>
+      </div>
+    </main>
+    <script type="module" src="src/app.js"></script>
+  </body>
+</html>

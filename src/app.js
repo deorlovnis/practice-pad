@@ -1,0 +1,442 @@
+// The page: its three tabs, the controls, the run of a practice session, and the picture.
+//
+//   Metronome     the click alone
+//   Practice pad  free play: the microphone measures hits against the click
+//   Collections   a list of exercises; an opened exercise shows the practice (its
+//                 notation) beside the metronome that measures the playing
+
+import { Metronome } from './metronome.js';
+import { QUIETEST_HIT } from './listener.js';
+import { ON_BEAT_S, measureDelay, judge, summarize } from './timing.js';
+import { drawScale } from './scale.js';
+import { drawNotation } from './notation.js';
+import { regroup, paces, otherHand } from './patterns.js';
+import { COLLECTIONS } from './collections/index.js';
+
+const STORE = 'practice-pad';
+const SETTLE_S = 0.5; // lets the microphone open before the first click
+const LOUDEST_THRESHOLD = 0.3;
+const PAD_HINT = 'Press Start, wait for the count-in, then play along with the click.';
+
+const el = (id) => document.getElementById(id);
+const saved = JSON.parse(localStorage.getItem(STORE) ?? '{}');
+const settings = {
+  tab: 'metronome', // 'metronome', 'pad' or 'collections'
+  bpm: 100,
+  beats: 4,
+  subdivision: 1, // points of the grid per beat
+  clickBetween: false, // whether the subdivisions click too, or are only drawn and measured
+  collection: '', // id of the collection the open exercise is from
+  pattern: '', // id of the exercise that is open on the Collections tab, or '' when its list shows
+  perClick: 1, // notes per click in a collection that offers it: 1 is slowest, the pattern's own `per` is as written
+  delay: null, // last measured delay between scheduling a click and hearing it, in seconds
+  ...saved,
+};
+// Settings saved before the page had tabs: start on the metronome with no exercise open.
+if (!['metronome', 'pad', 'collections'].includes(saved.tab)) Object.assign(settings, { tab: 'metronome', pattern: '' });
+const save = () => localStorage.setItem(STORE, JSON.stringify(settings));
+
+let ctx = null;
+let metro = null;
+let listener = null;
+let mic = null;
+let run = null; // the practice-pad run in progress, or the one just finished
+let frozenAt = null; // the moment Stop froze the picture
+let starting = false;
+let sampling = false; // playing a sample of the pattern, not listening to the player
+
+// A worker keeps ticking when the tab is in the background; a page timer does not.
+const ticker = new Worker(
+  URL.createObjectURL(
+    new Blob(
+      ['let t; onmessage = (e) => { clearInterval(t); if (e.data) t = setInterval(() => postMessage(0), e.data); };'],
+      { type: 'text/javascript' },
+    ),
+  ),
+);
+ticker.onmessage = () => {
+  metro.schedule();
+  advance();
+};
+
+const audibleNow = () => ctx.currentTime - (ctx.outputLatency || 0);
+const beatDur = () => 60 / settings.bpm;
+
+// The exercise that is open, and the collection it is from. Only on the Collections tab.
+const collection = () => (settings.tab === 'collections' ? COLLECTIONS.find((c) => c.id === settings.collection) : null) ?? null;
+const drilled = () => collection()?.patterns.find((pattern) => pattern.id === settings.pattern) ?? null;
+
+// Whether the microphone measures the playing: in free play and in an exercise.
+const listening = () => settings.tab === 'pad' || drilled() !== null;
+// The list of exercises has no metronome on screen, so nothing runs there.
+const browsing = () => settings.tab === 'collections' && drilled() === null;
+
+// The shape of the bar now:
+//   beats, subdivision   the grid of the click and the measuring
+//   notes                which steps of the bar are to be played, or null when all are
+//   written              the pattern beat by beat, for the notation
+// A pattern brings its own shape. In a collection with "Notes per click" the same
+// notes are spread over more beats when fewer go on a click.
+function shape() {
+  const pattern = drilled();
+  if (!pattern) {
+    return { beats: settings.beats, subdivision: settings.subdivision, clickBetween: settings.clickBetween, notes: null, written: null, swap: false };
+  }
+  const perClick = !collection().paced ? pattern.per : paces(pattern).includes(settings.perClick) ? settings.perClick : 1;
+  const written = collection().paced ? regroup(pattern, perClick) : pattern.beats;
+  return {
+    beats: written.length,
+    subdivision: perClick,
+    clickBetween: false,
+    notes: pattern.slots.map((slot) => (slot.kind === 'note' ? slot : null)),
+    written,
+    swap: pattern.swap,
+  };
+}
+
+// How many clicks of count-in come before a practice-pad run: whole bars for a
+// short bar, and four clicks for a long one. At least four, so the delay of the
+// click can be measured.
+const countInBeats = (beats) => (beats < 4 ? 2 * beats : beats <= 7 ? beats : 4);
+
+function say(status, note = '') {
+  el('status').textContent = status;
+  el('note').textContent = note;
+}
+
+function describe(offset) {
+  const ms = Math.round(Math.abs(offset) * 1000);
+  return ms === 0 ? '0 ms' : `${ms} ms ${offset > 0 ? 'late' : 'early'}`;
+}
+
+function showSummary() {
+  const { count, onBeat, average } = summarize(run.hits);
+  el('status').textContent =
+    count === 0 ? 'Play along with the click.' : `Average ${describe(average)} · ${onBeat} of ${count} on the beat`;
+}
+
+async function openMic() {
+  const stream = await navigator.mediaDevices.getUserMedia({
+    audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+  });
+  if (!listener) {
+    await ctx.audioWorklet.addModule('src/listener.js');
+    listener = new AudioWorkletNode(ctx, 'pad-listener');
+    listener.port.onmessage = (event) => heard(event.data);
+    // The listener makes no sound, but a node is only run while it leads to the output.
+    const silent = ctx.createGain();
+    silent.gain.value = 0;
+    listener.connect(silent);
+    silent.connect(ctx.destination);
+  }
+  listener.port.postMessage({ hitThreshold: QUIETEST_HIT });
+  mic = { stream, source: ctx.createMediaStreamSource(stream) };
+  mic.source.connect(listener);
+}
+
+function closeMic() {
+  mic?.source.disconnect();
+  mic?.stream.getTracks().forEach((track) => track.stop());
+  mic = null;
+}
+
+// Starts the click. With `sample` it also plays the pattern, so one can hear how
+// it should sound at this tempo; the microphone stays off.
+async function start(sample = false) {
+  if (starting) return;
+  starting = true;
+  el('start').disabled = true;
+  el('listen').disabled = true;
+  try {
+    ctx ??= new AudioContext({ latencyHint: 'interactive' });
+    await ctx.resume();
+    metro ??= new Metronome(ctx);
+    const bar = shape();
+    Object.assign(metro, {
+      bpm: settings.bpm,
+      beats: bar.beats,
+      subdivision: bar.subdivision,
+      clickBetween: bar.clickBetween,
+      notes: bar.notes,
+      playNotes: sample,
+    });
+    sampling = sample;
+    run = null;
+    frozenAt = null;
+    el('last').textContent = '';
+    say('');
+
+    let lead = 0.1;
+    let leadBeats = 0;
+    if (sample) {
+      leadBeats = Math.min(bar.beats, 4);
+      say(`The pattern starts after ${leadBeats} clicks.`);
+    } else if (listening()) {
+      await openMic();
+      lead = SETTLE_S;
+      leadBeats = countInBeats(bar.beats);
+      run = {
+        from: ctx.currentTime + lead,
+        playFrom: null, // set when the count-in ends
+        delay: null,
+        clicksHeard: [],
+        levels: [],
+        waiting: [],
+        hits: [],
+      };
+      say('Count-in: stay quiet while the click is measured.');
+    }
+    metro.start(ctx.currentTime + lead, leadBeats);
+    metro.schedule();
+    ticker.postMessage(25);
+    el(sample ? 'listen' : 'start').textContent = 'Stop';
+    requestAnimationFrame(frame);
+  } catch (error) {
+    closeMic();
+    say(
+      listening() && !sample ? 'The microphone could not be opened. Allow it for this page and press Start again.' : 'The sound could not be started.',
+      String(error?.message ?? error),
+    );
+  } finally {
+    starting = false;
+    el('start').disabled = false;
+    el('listen').disabled = false;
+  }
+}
+
+function stop() {
+  if (!metro?.running) return;
+  frozenAt = audibleNow();
+  metro.stop();
+  ticker.postMessage(0);
+  closeMic();
+  el('start').textContent = 'Start';
+  el('listen').textContent = 'Listen';
+  if (sampling) {
+    sampling = false;
+    frozenAt = null;
+    say(PAD_HINT);
+  } else if (run && run.playFrom === null) {
+    run = null; // stopped during the count-in
+    say(PAD_HINT);
+  }
+  draw();
+}
+
+// Ends the count-in once the first bar of playing has begun: works out the delay
+// of the click and how loud a hit must be, then scores the hits that came early.
+function advance() {
+  if (!run || run.playFrom !== null || !metro.running) return;
+  const first = metro.steps.find((step) => step.number === 0);
+  if (!first || ctx.currentTime < first.time) return;
+
+  const clicks = metro.steps.filter((step) => step.number < 0 && step.sub === 0).map((step) => step.time);
+  const measured = measureDelay(clicks, run.clicksHeard);
+  if (measured === null && settings.delay === null) {
+    stop();
+    say('The click was not heard.', 'Turn the volume up, or hold one headphone to the microphone during the count-in.');
+    return;
+  }
+  run.delay = measured ?? settings.delay;
+  run.playFrom = first.time;
+  if (measured !== null) {
+    settings.delay = measured;
+    save();
+  }
+
+  // The click leaks a little into the band where hits are found. A hit must be
+  // clearly louder than anything heard while nobody was playing.
+  const quietUntil = first.time - first.dur * metro.subdivision * 0.5;
+  const leak = Math.max(0, ...run.levels.filter((l) => l.time >= run.from - 0.2 && l.time <= quietUntil).map((l) => l.level));
+  const threshold = Math.min(Math.max(3 * leak, QUIETEST_HIT), LOUDEST_THRESHOLD);
+  listener.port.postMessage({ hitThreshold: threshold });
+
+  const ms = Math.round(run.delay * 1000);
+  showSummary();
+  el('note').textContent =
+    measured !== null
+      ? `Sound delay measured: ${ms} ms.`
+      : `The click was not heard, so the last measured delay of ${ms} ms is used.`;
+  console.info('practice-pad', { delay: run.delay, measured: measured !== null, leak, threshold });
+
+  for (const early of run.waiting) score(early);
+  run.waiting = [];
+}
+
+function heard(sound) {
+  if (!run || !metro.running) return;
+  advance();
+  if (!run) return;
+  if (sound.type === 'level') {
+    if (run.playFrom === null) run.levels.push(sound);
+  } else if (sound.type === 'click') {
+    if (run.playFrom === null) run.clicksHeard.push(sound.time);
+  } else if (run.playFrom === null) {
+    run.waiting.push(sound);
+  } else {
+    score(sound);
+  }
+}
+
+function score(sound) {
+  const time = sound.time - run.delay; // the moment of the hit, on the clock the clicks are scheduled on
+  const around = metro.notesAround(time);
+  if (!around) return;
+  const { offset, onBeat, target } = judge(around, time);
+  if (target.bar < 0) return; // still the count-in
+  // A hit is drawn in the bar of the note it was aimed at. One that comes just
+  // before the bar line is early for the first note of the next bar, so it is
+  // shown there, a little to the left of the first tick.
+  const hit = { bar: target.bar, at: (target.index + offset / around.dur) / metro.stepsPerBar, offset, onBeat };
+  run.hits.push(hit);
+  el('last').textContent = describe(hit.offset);
+  el('last').className = hit.onBeat ? 'good' : 'off';
+  showSummary();
+}
+
+function draw() {
+  const now = frozenAt ?? (metro?.running ? audibleNow() : null);
+  const bar = shape();
+  const barDur = bar.beats * beatDur();
+  const place = now !== null ? metro.position(now) : null;
+  // A pattern that swaps hands leads with the other hand on every second pass.
+  const pass = place ? place.bar : 0;
+  const swapped = bar.swap && pass > 0 && pass % 2 === 1;
+  drawNotation(el('notation'), { beats: swapped ? otherHand(bar.written) : bar.written });
+  drawScale(el('scale'), {
+    beats: bar.beats,
+    subdivision: bar.subdivision,
+    notes: bar.notes,
+    tolerance: listening() ? ON_BEAT_S / barDur : 0,
+    playhead: place && metro.running ? place.at : null,
+    // Only the hits of the bar being played; after Stop, those of the last bar.
+    hits: run && place ? run.hits.filter((hit) => hit.bar === place.bar) : [],
+  });
+}
+
+function frame() {
+  draw();
+  if (metro.running) requestAnimationFrame(frame);
+}
+
+// A row of buttons to choose one of `items`; `chosen` is the one shown as pressed.
+function showChoices(row, items, chosen, choose) {
+  row.replaceChildren(
+    ...items.map((item) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = item.name;
+      button.setAttribute('aria-pressed', String(item === chosen));
+      button.addEventListener('click', () => choose(item));
+      return button;
+    }),
+  );
+}
+
+// The Collections tab: every collection as a list of its exercises. Choosing one
+// opens it, at the slowest pace where the collection offers paces.
+function showLibrary() {
+  el('library').replaceChildren(
+    ...COLLECTIONS.map((from) => {
+      const section = document.createElement('section');
+      const heading = document.createElement('h2');
+      const count = document.createElement('span');
+      heading.textContent = from.name;
+      count.textContent = `${from.patterns.length} exercises`;
+      heading.append(count);
+      const rows = from.patterns.map((pattern) => {
+        const row = document.createElement('button');
+        row.type = 'button';
+        row.textContent = pattern.name;
+        row.addEventListener('click', () => reshape({ collection: from.id, pattern: pattern.id, perClick: 1 }));
+        return row;
+      });
+      section.append(heading, ...rows);
+      return section;
+    }),
+  );
+}
+
+function showTempo() {
+  el('bpm').value = settings.bpm;
+  el('bpmOut').textContent = settings.bpm;
+}
+
+function showSettings() {
+  showTempo();
+  el('beats').value = settings.beats;
+  el('subdivision').value = settings.subdivision;
+  el('clickBetween').checked = settings.clickBetween;
+  el('clickBetween').disabled = settings.subdivision === 1;
+
+  const pattern = drilled();
+  el('exerciseName').textContent = pattern ? `${collection().name} · ${pattern.name}` : '';
+  const steps = pattern && collection().paced ? paces(pattern).map((n) => ({ name: n })) : [];
+  showChoices(el('paces'), steps, steps.find((step) => step.name === shape().subdivision), (step) => reshape({ perClick: step.name }));
+
+  for (const [tab, button] of [['metronome', 'modeMetronome'], ['pad', 'modePad'], ['collections', 'modeCollections']]) {
+    el(button).setAttribute('aria-pressed', String(settings.tab === tab));
+    document.body.classList.toggle(`tab-${tab}`, settings.tab === tab);
+  }
+  document.body.classList.toggle('exercise', pattern !== null);
+  document.body.classList.toggle('paced', steps.length > 0);
+}
+
+function setTempo(bpm) {
+  settings.bpm = Math.min(240, Math.max(40, Math.round(bpm)));
+  if (metro) metro.bpm = settings.bpm;
+  save();
+  showTempo();
+  if (!metro?.running) draw();
+}
+
+// Beats, subdivision, tab and exercise change the shape of the bar, so the click starts again.
+function reshape(change) {
+  Object.assign(settings, change);
+  save();
+  showSettings();
+  const wasRunning = metro?.running;
+  const wasSampling = sampling;
+  stop();
+  if (wasRunning && !browsing() && (!wasSampling || shape().notes)) {
+    start(wasSampling);
+  } else {
+    run = null;
+    frozenAt = null;
+    el('last').textContent = '';
+    say(listening() ? PAD_HINT : '');
+    draw();
+  }
+}
+
+el('bpm').addEventListener('input', (event) => setTempo(Number(event.target.value)));
+el('slower').addEventListener('click', () => setTempo(settings.bpm - 1));
+el('faster').addEventListener('click', () => setTempo(settings.bpm + 1));
+el('beats').addEventListener('change', (event) => reshape({ beats: Number(event.target.value) }));
+el('subdivision').addEventListener('change', (event) => reshape({ subdivision: Number(event.target.value) }));
+el('clickBetween').addEventListener('change', (event) => {
+  settings.clickBetween = event.target.checked;
+  if (metro) metro.clickBetween = settings.clickBetween;
+  save();
+});
+el('modeMetronome').addEventListener('click', () => reshape({ tab: 'metronome' }));
+el('modePad').addEventListener('click', () => reshape({ tab: 'pad' }));
+el('modeCollections').addEventListener('click', () => reshape({ tab: 'collections' }));
+el('back').addEventListener('click', () => reshape({ pattern: '' }));
+el('start').addEventListener('click', () => {
+  const wasPractising = metro?.running && !sampling;
+  stop();
+  if (!wasPractising) start();
+});
+el('listen').addEventListener('click', () => {
+  const wasSampling = metro?.running && sampling;
+  stop();
+  if (!wasSampling) start(true);
+});
+window.addEventListener('resize', draw);
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', draw);
+
+showLibrary();
+showSettings();
+say(listening() ? PAD_HINT : '');
+draw();

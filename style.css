@@ -1,0 +1,397 @@
+/* Colours fall back to these values in a browser and follow the Telegram theme inside Telegram. */
+:root {
+  color-scheme: light dark;
+  --bg: var(--tg-theme-bg-color, #ffffff);
+  --fg: var(--tg-theme-text-color, #16181c);
+  --muted: var(--tg-theme-hint-color, #868d96);
+  --panel: var(--tg-theme-secondary-bg-color, #f0f2f4);
+  --accent: var(--tg-theme-button-color, #2f7de1);
+  --accent-fg: var(--tg-theme-button-text-color, #ffffff);
+  --good: #1f9d55;
+  --off: #e07b1a;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: var(--tg-theme-bg-color, #14171a);
+    --fg: var(--tg-theme-text-color, #eceef0);
+    --muted: var(--tg-theme-hint-color, #7d8590);
+    --panel: var(--tg-theme-secondary-bg-color, #1f2428);
+    --good: #3fc47a;
+    --off: #f0993e;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font: 16px/1.4 system-ui, -apple-system, sans-serif;
+}
+
+main {
+  max-width: 640px;
+  margin: 0 auto;
+  padding: 20px 16px 32px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+button,
+select,
+input {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  border: 0;
+  border-radius: 10px;
+  background: var(--panel);
+  cursor: pointer;
+}
+
+.modes,
+.segments {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 12px;
+  background: var(--panel);
+}
+
+.modes button,
+.segments button {
+  padding: 9px 4px;
+  background: transparent;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+/* Three tabs have to fit a phone screen. */
+.modes button {
+  font-size: 15px;
+}
+
+.modes button[aria-pressed='true'],
+.segments button[aria-pressed='true'] {
+  background: var(--bg);
+  color: var(--fg);
+  font-weight: 600;
+}
+
+/* The two boxes of the page: the practice (what to play) and the metronome (the
+   click and the scale that measures the playing). Outside an opened exercise only
+   the metronome shows. */
+.workspace,
+.practice,
+.metronome {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  min-width: 0;
+}
+
+.practice {
+  display: none;
+}
+
+.workspace h2 {
+  display: none;
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+/* An opened exercise: practice on the left, metronome on the right, each in its
+   own box. On a narrow screen the boxes stack, practice on top. */
+.exercise .practice {
+  display: flex;
+}
+
+.exercise .workspace h2 {
+  display: block;
+}
+
+.exercise .practice,
+.exercise .metronome {
+  padding: 16px;
+  border: 1px solid var(--panel);
+  border-radius: 14px;
+}
+
+@media (min-width: 820px) {
+  .exercise main {
+    max-width: 1080px;
+  }
+
+  .exercise .workspace {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    align-items: start;
+  }
+}
+
+/* The Collections tab: every collection as a list of its exercises. */
+#library {
+  display: none;
+  flex-direction: column;
+  gap: 22px;
+}
+
+.tab-collections:not(.exercise) #library {
+  display: flex;
+}
+
+.tab-collections:not(.exercise) .workspace {
+  display: none;
+}
+
+#library section {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 12px;
+  background: var(--panel);
+}
+
+#library h2 {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin: 0;
+  padding: 14px 16px 10px;
+  font-size: 17px;
+}
+
+#library h2 span {
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 400;
+}
+
+#library button {
+  display: flex;
+  justify-content: space-between;
+  padding: 12px 16px;
+  border-top: 1px solid var(--bg);
+  border-radius: 0;
+  background: transparent;
+  text-align: left;
+}
+
+#library button::after {
+  content: '›';
+  color: var(--muted);
+}
+
+#library button:hover {
+  background: color-mix(in srgb, var(--fg) 6%, transparent);
+}
+
+/* An opened exercise: the way back to the list, and its name. */
+.opened {
+  display: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.exercise .opened {
+  display: flex;
+}
+
+#back {
+  flex: none;
+  padding: 8px 12px 8px 0;
+  background: transparent;
+  color: var(--accent);
+}
+
+#exerciseName {
+  font-weight: 600;
+  text-align: right;
+}
+
+.tempo {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 28px;
+}
+
+.tempo button {
+  width: 52px;
+  height: 52px;
+  border-radius: 50%;
+  font-size: 26px;
+  line-height: 1;
+}
+
+.bpm {
+  min-width: 120px;
+  text-align: center;
+}
+
+.bpm output {
+  display: block;
+  font-size: 64px;
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.bpm span {
+  color: var(--muted);
+  font-size: 13px;
+  letter-spacing: 0.08em;
+}
+
+input[type='range'] {
+  width: 100%;
+  accent-color: var(--accent);
+}
+
+.options {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+.options label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+select {
+  padding: 10px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--panel);
+  color: var(--fg);
+  font-size: 16px;
+}
+
+.check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: -6px;
+  font-size: 15px;
+}
+
+.check:has(input:disabled) {
+  color: var(--muted);
+}
+
+.check input {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--accent);
+}
+
+/* An exercise brings its own beats and subdivisions. */
+.exercise .options,
+.exercise .check {
+  display: none;
+}
+
+canvas {
+  display: block;
+  width: 100%;
+  border-radius: 12px;
+  background: var(--panel);
+}
+
+#scale {
+  height: 120px;
+}
+
+#notation {
+  height: 104px;
+}
+
+/* How many notes of the exercise go on one click; fewer is slower. */
+.pace {
+  display: none;
+  flex-direction: column;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.paced .pace {
+  display: flex;
+}
+
+.segments button {
+  font-size: 16px;
+}
+
+p {
+  margin: 0;
+  text-align: center;
+}
+
+#last {
+  min-height: 34px;
+  font-size: 24px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+#last.good {
+  color: var(--good);
+}
+
+#last.off {
+  color: var(--off);
+}
+
+#status {
+  min-height: 22px;
+}
+
+#note {
+  min-height: 18px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+/* Nothing is measured on the Metronome tab. */
+.tab-metronome #last,
+.tab-metronome #note {
+  display: none;
+}
+
+/* Plays a sample of the opened exercise. */
+#listen {
+  padding: 16px;
+  font-size: 18px;
+}
+
+#start {
+  padding: 16px;
+  background: var(--accent);
+  color: var(--accent-fg);
+  font-size: 18px;
+  font-weight: 600;
+}
+
+#start:disabled,
+#listen:disabled {
+  opacity: 0.6;
+}

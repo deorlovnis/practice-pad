@@ -353,12 +353,18 @@ p {
   font-variant-numeric: tabular-nums;
 }
 
-#last.good {
+#last.good #lastTiming {
   color: var(--good);
 }
 
-#last.off {
+#last.off #lastTiming {
   color: var(--off);
+}
+
+/* How loud the hit was, beside how far off it was. */
+#lastLoudness {
+  margin-left: 16px;
+  color: var(--muted);
 }
 
 #status {

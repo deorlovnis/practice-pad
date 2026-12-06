@@ -36,6 +36,13 @@ export function judge(around, time) {
   return { offset, onBeat: Math.abs(offset) <= Math.min(ON_BEAT_S, gap / 4), target };
 }
 
+// The loudness of a hit in decibels, from its level where 1 is the loudest the
+// microphone can take. So 0 dB is the ceiling and a softer hit is a negative
+// number: -6 dB is half as loud a signal, -20 dB a tenth.
+export function decibels(level) {
+  return level > 0 ? Math.min(0, Math.round(20 * Math.log10(level))) : null;
+}
+
 export function summarize(hits) {
   if (hits.length === 0) return { count: 0, onBeat: 0, average: 0 };
   return {

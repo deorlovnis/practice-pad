@@ -83,12 +83,17 @@ export class Metronome {
       };
       this.steps.push(step);
       const leadIn = number < 0;
-      if (step.sub === 0 || (this.clickBetween && !leadIn)) this.click(step);
+      if (this.sounds(step)) this.click(step);
       const note = this.notes?.[index];
       if (this.playNotes && note && !leadIn) this.tap(step, note);
       this.next = { time: time + step.dur, number: number + 1 };
     }
     if (this.steps.length > REMEMBERED) this.steps.splice(0, this.steps.length - REMEMBERED);
+  }
+
+  // Whether the step clicks: every beat, and the subdivisions when asked, but not in the lead-in.
+  sounds(step) {
+    return step.sub === 0 || (this.clickBetween && step.number >= 0);
   }
 
   // Where in its bar the step with this number falls; numbers below zero are the lead-in.

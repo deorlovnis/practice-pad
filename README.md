@@ -26,8 +26,22 @@ Then open <http://localhost:8000> in Safari or Firefox.
 
 ## How pad mode measures
 
-- The click is pitched at 2500 Hz and higher. Hits are looked for below 1250 Hz,
-  so the click coming out of the speaker is not taken for a hit.
+- The click is pitched at 2500 Hz and 3333 Hz. Hits are listened for on both
+  sides of it, so the click coming out of the speaker is not taken for a hit:
+  below 1250 Hz for the body of a hit, and above 7 kHz for the sharp attack of a
+  stick. The high band dies away within a few milliseconds, which is what lets
+  the page follow very fast playing and date a hit to a fraction of a
+  millisecond.
+- The click does leak a little into the high band for about ten milliseconds.
+  The page knows when every click arrives, so only around those moments does a
+  hit have to be louder than that leak. The rest of the time the high band
+  listens at full sensitivity and hears soft, fast rebounds of a stick, down to
+  about 10 ms apart.
+- Each hit also shows its loudness in decibels. 0 dB is the loudest the
+  microphone can take, and a softer hit is a negative number: −6 dB is half the
+  signal, −20 dB a tenth.
+- A microphone that is overloaded clips the sound. The page says so, because
+  clipping blurs both the moment and the loudness of a hit.
 - Every run starts with a count-in. The microphone listens to the click during the
   count-in and measures how late the click arrives. That delay is taken off every
   hit. The microphone must hear the click, so use the speaker, or hold one

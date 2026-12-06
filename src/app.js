@@ -6,8 +6,8 @@
 //                 notation) beside the metronome that measures the playing
 
 import { Metronome } from './metronome.js';
-import { QUIETEST_HIT } from './listener.js';
-import { ON_BEAT_S, measureDelay, judge, summarize } from './timing.js';
+import { thresholdsFor } from './listener.js';
+import { ON_BEAT_S, measureDelay, judge, summarize, decibels } from './timing.js';
 import { drawScale } from './scale.js';
 import { drawNotation } from './notation.js';
 import { regroup, paces, otherHand } from './patterns.js';
@@ -15,10 +15,19 @@ import { COLLECTIONS } from './collections/index.js';
 
 const STORE = 'practice-pad';
 const SETTLE_S = 0.5; // lets the microphone open before the first click
-const LOUDEST_THRESHOLD = 0.3;
+const OVERLOADED = 5; // this many clipped samples in a tenth of a second: the microphone is overloaded
 const PAD_HINT = 'Press Start, wait for the count-in, then play along with the click.';
 
 const el = (id) => document.getElementById(id);
+
+// Diagnosis: with "?diagnose" in the address, every practice run is recorded and
+// saved as a file on Stop: the raw sound of the microphone and everything the
+// page made of it. It is for finding out why hits are missed. Nothing is sent
+// anywhere; the file goes to the Downloads folder.
+const DIAGNOSE = typeof location !== 'undefined' && new URLSearchParams(location.search).has('diagnose');
+const LONGEST_TAPE_S = 90;
+let diagnosis = null;
+
 const saved = JSON.parse(localStorage.getItem(STORE) ?? '{}');
 const settings = {
   tab: 'metronome', // 'metronome', 'pad' or 'collections'
@@ -56,6 +65,12 @@ const ticker = new Worker(
 );
 ticker.onmessage = () => {
   metro.schedule();
+  if (diagnosis) {
+    // The metronome forgets old steps; the diagnosis keeps them all.
+    const known = diagnosis.steps.at(-1)?.number ?? -Infinity;
+    diagnosis.steps.push(...metro.steps.filter((step) => step.number > known).map(({ number, time, dur, sub }) => ({ number, time, dur, sub })));
+  }
+  announceClicks();
   advance();
 };
 
@@ -109,6 +124,14 @@ function describe(offset) {
   return ms === 0 ? '0 ms' : `${ms} ms ${offset > 0 ? 'late' : 'early'}`;
 }
 
+// The readout of the hit just played: how far off it was, and how loud. Nothing clears it.
+function showLast(hit) {
+  const loudness = hit ? decibels(hit.level) : null;
+  el('lastTiming').textContent = hit ? describe(hit.offset) : '';
+  el('lastLoudness').textContent = loudness === null ? '' : `${loudness === 0 ? '0' : `−${-loudness}`} dB`;
+  el('last').className = hit ? (hit.onBeat ? 'good' : 'off') : '';
+}
+
 function showSummary() {
   const { count, onBeat, average } = summarize(run.hits);
   el('status').textContent =
@@ -129,7 +152,7 @@ async function openMic() {
     listener.connect(silent);
     silent.connect(ctx.destination);
   }
-  listener.port.postMessage({ hitThreshold: QUIETEST_HIT });
+  listener.port.postMessage({ thresholds: thresholdsFor(null), record: DIAGNOSE });
   mic = { stream, source: ctx.createMediaStreamSource(stream) };
   mic.source.connect(listener);
 }
@@ -163,7 +186,7 @@ async function start(sample = false) {
     sampling = sample;
     run = null;
     frozenAt = null;
-    el('last').textContent = '';
+    showLast(null);
     say('');
 
     let lead = 0.1;
@@ -176,6 +199,7 @@ async function start(sample = false) {
       lead = SETTLE_S;
       leadBeats = countInBeats(bar.beats);
       run = {
+        announced: -Infinity, // number of the last step whose click the listener was told about
         from: ctx.currentTime + lead,
         playFrom: null, // set when the count-in ends
         delay: null,
@@ -184,7 +208,8 @@ async function start(sample = false) {
         waiting: [],
         hits: [],
       };
-      say('Count-in: stay quiet while the click is measured.');
+      say('Count-in: stay quiet while the click is measured.', DIAGNOSE ? 'Diagnosis mode: this run is being recorded.' : '');
+      if (DIAGNOSE) diagnosis = { tape: [], seconds: 0, steps: [], heard: [], thresholds: [] };
     }
     metro.start(ctx.currentTime + lead, leadBeats);
     metro.schedule();
@@ -220,6 +245,7 @@ function stop() {
     run = null; // stopped during the count-in
     say(PAD_HINT);
   }
+  if (diagnosis) saveDiagnosis();
   draw();
 }
 
@@ -247,9 +273,17 @@ function advance() {
   // The click leaks a little into the band where hits are found. A hit must be
   // clearly louder than anything heard while nobody was playing.
   const quietUntil = first.time - first.dur * metro.subdivision * 0.5;
-  const leak = Math.max(0, ...run.levels.filter((l) => l.time >= run.from - 0.2 && l.time <= quietUntil).map((l) => l.level));
-  const threshold = Math.min(Math.max(3 * leak, QUIETEST_HIT), LOUDEST_THRESHOLD);
-  listener.port.postMessage({ hitThreshold: threshold });
+  const quiet = run.levels.filter((l) => l.time >= run.from - 0.2 && l.time <= quietUntil);
+  const highs = quiet.map((l) => l.high).sort((a, b) => a - b);
+  const leak = {
+    low: Math.max(0, ...quiet.map((l) => l.low)),
+    high: Math.max(0, ...highs),
+    highQuiet: highs[Math.floor(highs.length / 2)] ?? 0, // most moments of the count-in hold no click: the room
+  };
+  const thresholds = thresholdsFor(leak);
+  listener.port.postMessage({ thresholds });
+  announceClicks();
+  diagnosis?.thresholds.push({ from: ctx.currentTime, thresholds, leak, delay: run.delay, measured: measured !== null });
 
   const ms = Math.round(run.delay * 1000);
   showSummary();
@@ -257,18 +291,42 @@ function advance() {
     measured !== null
       ? `Sound delay measured: ${ms} ms.`
       : `The click was not heard, so the last measured delay of ${ms} ms is used.`;
-  console.info('practice-pad', { delay: run.delay, measured: measured !== null, leak, threshold });
+  console.info('practice-pad', { delay: run.delay, measured: measured !== null, leak, thresholds });
 
   for (const early of run.waiting) score(early);
   run.waiting = [];
 }
 
+// Tells the listener when the coming clicks will reach the microphone, so that it
+// guards its high band around them and listens at full sensitivity in between.
+// The horizon is the next click not scheduled yet: none can arrive before it.
+function announceClicks() {
+  if (!run || run.delay === null || !metro.running) return;
+  const frame = (time) => Math.round((time + run.delay) * ctx.sampleRate);
+  const fresh = metro.steps.filter((step) => step.number > run.announced && metro.sounds(step));
+  run.announced = metro.steps.at(-1)?.number ?? run.announced;
+  listener.port.postMessage({ expect: { clicks: fresh.map((step) => frame(step.time)), horizon: frame(metro.next.time) } });
+}
+
 function heard(sound) {
+  if (sound.type === 'audio') {
+    if (diagnosis && diagnosis.seconds < LONGEST_TAPE_S) {
+      diagnosis.tape.push(sound);
+      diagnosis.seconds += sound.samples.length / ctx.sampleRate;
+    }
+    return;
+  }
+  if (diagnosis && sound.type !== 'level') diagnosis.heard.push(sound);
   if (!run || !metro.running) return;
   advance();
   if (!run) return;
   if (sound.type === 'level') {
     if (run.playFrom === null) run.levels.push(sound);
+    else if (sound.clipped >= OVERLOADED && !run.overloaded) {
+      // Clipping blurs both the moment and the loudness of a hit; say so once.
+      run.overloaded = true;
+      el('note').textContent += ' The microphone is overloaded: move it further away or play softer for exact results.';
+    }
   } else if (sound.type === 'click') {
     if (run.playFrom === null) run.clicksHeard.push(sound.time);
   } else if (run.playFrom === null) {
@@ -276,6 +334,49 @@ function heard(sound) {
   } else {
     score(sound);
   }
+}
+
+// Writes the recording of a run to a file: the sound as 16-bit samples in base64,
+// with the clock position of its first sample, and the page's side of the story.
+function saveDiagnosis() {
+  const { tape, steps, heard: sounds, thresholds } = diagnosis;
+  diagnosis = null;
+  if (tape.length === 0) return;
+  const bytes = new Uint8Array(tape.reduce((sum, piece) => sum + piece.samples.length, 0) * 2);
+  const view = new DataView(bytes.buffer);
+  let at = 0;
+  for (const piece of tape) {
+    for (const sample of piece.samples) {
+      view.setInt16(at, Math.max(-1, Math.min(1, sample)) * 32767, true);
+      at += 2;
+    }
+  }
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  const bar = shape();
+  const report = {
+    version: 2, // 2: the detector with a low and a high band
+
+    browser: navigator.userAgent,
+    sampleRate: ctx.sampleRate,
+    firstFrame: tape[0].frame, // the sound starts at firstFrame / sampleRate on the clock of the steps
+    pieces: tape.map((piece) => [piece.frame, piece.samples.length]),
+    bpm: settings.bpm,
+    exercise: drilled()?.id ?? null,
+    beats: bar.beats,
+    subdivision: bar.subdivision,
+    notes: bar.notes ? bar.notes.flatMap((note, i) => (note ? [i] : [])) : null,
+    steps,
+    thresholds,
+    heard: sounds,
+    hits: run?.hits ?? [],
+    audio: btoa(binary),
+  };
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(new Blob([JSON.stringify(report)], { type: 'application/json' }));
+  link.download = `practice-pad-diagnosis-${new Date().toISOString().slice(0, 19).replaceAll(':', '-')}.json`;
+  link.click();
+  el('note').textContent = 'Diagnosis saved to the Downloads folder.';
 }
 
 function score(sound) {
@@ -287,10 +388,9 @@ function score(sound) {
   // A hit is drawn in the bar of the note it was aimed at. One that comes just
   // before the bar line is early for the first note of the next bar, so it is
   // shown there, a little to the left of the first tick.
-  const hit = { bar: target.bar, at: (target.index + offset / around.dur) / metro.stepsPerBar, offset, onBeat };
+  const hit = { bar: target.bar, at: (target.index + offset / around.dur) / metro.stepsPerBar, offset, onBeat, level: sound.level };
   run.hits.push(hit);
-  el('last').textContent = describe(hit.offset);
-  el('last').className = hit.onBeat ? 'good' : 'off';
+  showLast(hit);
   showSummary();
 }
 
@@ -403,7 +503,7 @@ function reshape(change) {
   } else {
     run = null;
     frozenAt = null;
-    el('last').textContent = '';
+    showLast(null);
     say(listening() ? PAD_HINT : '');
     draw();
   }

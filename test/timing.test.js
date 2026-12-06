@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { measureDelay, judge, summarize } from '../src/timing.js';
+import { measureDelay, judge, summarize, decibels } from '../src/timing.js';
 
 const near = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-9, `${actual} is not ${expected}`);
 
@@ -46,6 +46,15 @@ test('narrows the on-the-beat zone between two notes that are close together', (
   assert.equal(judge(close, 0.015).onBeat, true);
   const apart = { before: { time: 0 }, after: { time: 1 } }; // a fine grid, but the notes are far apart
   assert.equal(judge(apart, 0.025).onBeat, true);
+});
+
+test('gives the loudness of a hit in decibels below the loudest the microphone can take', () => {
+  assert.equal(decibels(1), 0);
+  assert.equal(decibels(0.5), -6);
+  assert.equal(decibels(0.1), -20);
+  assert.equal(decibels(0.324), -10);
+  assert.equal(decibels(1.2), 0); // an overshoot still reads as the ceiling
+  assert.equal(decibels(0), null);
 });
 
 test('summarizes a run', () => {
